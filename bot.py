@@ -88,10 +88,10 @@ def _parse_api_keys() -> List[str]:
 
 def _parse_models() -> List[str]:
     default_models = [
-        "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
         "gemini-3.6-flash",
-        "gemini-2.5-flash",
     ]
     raw = os.getenv("GEMINI_MODELS", "").strip()
     if not raw:
@@ -103,7 +103,7 @@ def _parse_models() -> List[str]:
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 GEMINI_API_KEYS = _parse_api_keys()
 GEMINI_MODELS = _parse_models()
-GEMINI_TIMEOUT_SEC = _parse_int_env("GEMINI_TIMEOUT_SEC", 25)
+GEMINI_TIMEOUT_SEC = _parse_int_env("GEMINI_TIMEOUT_SEC", 35)
 PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
 PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
@@ -700,98 +700,150 @@ def _is_invalid_key_error(err: errors.APIError) -> bool:
     return False
 
 
+class GeminiOverloadedError(RuntimeError):
+    """Barcha Gemini modellari vaqtincha band (503 / timeout) bo'lganda."""
+
+
 async def generate_with_fallback(contents: str, config: types.GenerateContentConfig):
     if not GEMINI_API_KEYS:
         raise RuntimeError("Gemini API kalitlari topilmadi! API_KEYS yoki GEMINI_API_KEY ni sozlang.")
 
     last_error: Optional[Exception] = None
     bad_keys: Set[str] = set()
-    now = time.monotonic()
+    dead_models: Set[str] = set()
+    saw_overload = False
 
-    active_models = [m for m in GEMINI_MODELS if _model_cooldown_until.get(m, 0) <= now]
-    cooling_models = [m for m in GEMINI_MODELS if _model_cooldown_until.get(m, 0) > now]
-    ordered_models = active_models + cooling_models
-
-    for model_name in ordered_models:
-        skip_model = False
-
-        for key_idx, api_key in enumerate(GEMINI_API_KEYS, start=1):
-            if api_key in bad_keys:
-                continue
-            if _key_model_cooldown_until.get((model_name, api_key), 0) > time.monotonic():
-                continue
-
-            client = _get_gemini_client(api_key)
-            try:
-                response = await asyncio.wait_for(
-                    client.aio.models.generate_content(
-                        model=model_name,
-                        contents=contents,
-                        config=config,
-                    ),
-                    timeout=GEMINI_TIMEOUT_SEC,
-                )
-                if response and (getattr(response, "parsed", None) or getattr(response, "text", None)):
-                    logger.info("Gemini muvaffaqiyatli javob berdi | model=%s | key=#%d", model_name, key_idx)
-                    return response
-                raise RuntimeError(f"Gemini bo'sh javob qaytardi (model={model_name})")
-
-            except asyncio.TimeoutError:
-                last_error = TimeoutError(f"Gemini timeout ({GEMINI_TIMEOUT_SEC}s) model={model_name}")
-                logger.warning(
-                    "Gemini timeout (%ds) | model=%s | key=#%d -> keyingi modelga o'tilmoqda",
-                    GEMINI_TIMEOUT_SEC,
-                    model_name,
-                    key_idx,
-                )
-                _model_cooldown_until[model_name] = time.monotonic() + 90
-                skip_model = True
+    # 2 ta tez o'tish: 1-o'tishda 503/timeout bo'lsa, 2 soniya kutib qayta sinaymiz
+    for pass_idx in range(2):
+        now = time.monotonic()
+        if pass_idx == 0:
+            active_models = [
+                m for m in GEMINI_MODELS
+                if m not in dead_models and _model_cooldown_until.get(m, 0) <= now
+            ]
+            cooling_models = [
+                m for m in GEMINI_MODELS
+                if m not in dead_models and _model_cooldown_until.get(m, 0) > now
+            ]
+            ordered_models = active_models + cooling_models
+        else:
+            if not saw_overload:
                 break
+            await asyncio.sleep(2.5)
+            ordered_models = [m for m in GEMINI_MODELS if m not in dead_models]
 
-            except errors.APIError as e:
-                last_error = e
-                code = getattr(e, "code", None)
-                err_text = str(e)
-                logger.warning(
-                    "Gemini APIError | model=%s | key=#%d | code=%s | %s",
-                    model_name,
-                    key_idx,
-                    code,
-                    err_text[:220],
-                )
+        for model_name in ordered_models:
+            skip_model = False
+            # 2-o'tishda boshqa kalitdan boshlaymiz
+            keys_order = (
+                GEMINI_API_KEYS[1:] + GEMINI_API_KEYS[:1]
+                if pass_idx == 1 and len(GEMINI_API_KEYS) > 1
+                else GEMINI_API_KEYS
+            )
 
-                if code == 404:
-                    _model_cooldown_until[model_name] = time.monotonic() + 3600
+            for key_idx, api_key in enumerate(keys_order, start=1):
+                if api_key in bad_keys:
+                    continue
+                if _key_model_cooldown_until.get((model_name, api_key), 0) > time.monotonic():
+                    continue
+
+                client = _get_gemini_client(api_key)
+                try:
+                    response = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=model_name,
+                            contents=contents,
+                            config=config,
+                        ),
+                        timeout=GEMINI_TIMEOUT_SEC,
+                    )
+                    if response and (getattr(response, "parsed", None) or getattr(response, "text", None)):
+                        logger.info(
+                            "Gemini muvaffaqiyatli javob berdi | model=%s | key=#%d | pass=%d",
+                            model_name,
+                            key_idx,
+                            pass_idx + 1,
+                        )
+                        return response
+                    raise RuntimeError(f"Gemini bo'sh javob qaytardi (model={model_name})")
+
+                except asyncio.TimeoutError:
+                    saw_overload = True
+                    last_error = TimeoutError(f"Gemini timeout ({GEMINI_TIMEOUT_SEC}s) model={model_name}")
+                    logger.warning(
+                        "Gemini timeout (%ds) | model=%s | key=#%d -> keyingi modelga o'tilmoqda",
+                        GEMINI_TIMEOUT_SEC,
+                        model_name,
+                        key_idx,
+                    )
+                    _model_cooldown_until[model_name] = time.monotonic() + 60
                     skip_model = True
                     break
 
-                if code in (500, 502, 503, 504):
-                    _model_cooldown_until[model_name] = time.monotonic() + 90
+                except errors.APIError as e:
+                    last_error = e
+                    code = getattr(e, "code", None)
+                    err_text = str(e)
+                    logger.warning(
+                        "Gemini APIError | model=%s | key=#%d | code=%s | %s",
+                        model_name,
+                        key_idx,
+                        code,
+                        err_text[:220],
+                    )
+
+                    if code == 404:
+                        dead_models.add(model_name)
+                        _model_cooldown_until[model_name] = time.monotonic() + 3600
+                        skip_model = True
+                        break
+
+                    if code in (500, 502, 503, 504):
+                        saw_overload = True
+                        _model_cooldown_until[model_name] = time.monotonic() + 60
+                        skip_model = True
+                        break
+
+                    if _is_invalid_key_error(e):
+                        bad_keys.add(api_key)
+                        continue
+
+                    if code == 429:
+                        cooldown = 1800 if ("PerDay" in err_text or "per day" in err_text.lower()) else 60
+                        _key_model_cooldown_until[(model_name, api_key)] = time.monotonic() + cooldown
+                        continue
+
+                    # Agar thinking_config ushbu modelda qo'llab-quvvatlanmasa, usiz qayta sinaymiz
+                    if code == 400 and "thinking" in err_text.lower() and getattr(config, "thinking_config", None) is not None:
+                        try:
+                            plain_cfg = config.model_copy(update={"thinking_config": None})
+                            response = await asyncio.wait_for(
+                                client.aio.models.generate_content(
+                                    model=model_name,
+                                    contents=contents,
+                                    config=plain_cfg,
+                                ),
+                                timeout=GEMINI_TIMEOUT_SEC,
+                            )
+                            if response and (getattr(response, "parsed", None) or getattr(response, "text", None)):
+                                logger.info("Gemini javob berdi (thinking_config siz) | model=%s", model_name)
+                                return response
+                        except Exception:
+                            pass
+
                     skip_model = True
                     break
 
-                if _is_invalid_key_error(e):
-                    bad_keys.add(api_key)
+                except Exception as e:
+                    last_error = e
+                    logger.warning("Gemini kutilmagan xato | model=%s | key=#%d | %s", model_name, key_idx, e)
                     continue
 
-                if code == 429:
-                    cooldown = 1800 if ("PerDay" in err_text or "per day" in err_text.lower()) else 60
-                    _key_model_cooldown_until[(model_name, api_key)] = time.monotonic() + cooldown
-                    continue
-
-                skip_model = True
-                break
-
-            except Exception as e:
-                last_error = e
-                logger.warning("Gemini kutilmagan xato | model=%s | key=#%d | %s", model_name, key_idx, e)
+            if skip_model:
                 continue
 
-        if skip_model:
-            continue
-
-    if isinstance(last_error, errors.ServerError) and getattr(last_error, "code", None) == 503:
-        raise last_error
+    if saw_overload:
+        raise GeminiOverloadedError(f"Gemini serverlari vaqtincha band: {last_error}")
     raise RuntimeError(f"Barcha Gemini modellar/kalitlarda xatolik yuz berdi: {last_error}")
 
 
@@ -852,6 +904,11 @@ async def generate_presentation_content(
     }
     if hasattr(types, "AutomaticFunctionCallingConfig"):
         config_kwargs["automatic_function_calling"] = types.AutomaticFunctionCallingConfig(disable=True)
+    if hasattr(types, "ThinkingConfig"):
+        try:
+            config_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+        except Exception:
+            pass
     config = types.GenerateContentConfig(**config_kwargs)
 
     last_parse_err: Optional[Exception] = None
@@ -2264,15 +2321,26 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
             except Exception:
                 pass
 
+    except GeminiOverloadedError as e:
+        logger.warning("Gemini overloaded: %s", e)
+        await status_msg.edit_text(
+            "⏳ Sun'iy intellekt serverlarida hozir yuklama juda yuqori.\n"
+            "Iltimos, 15–20 soniyadan so'ng qayta urinib ko'ring.",
+            reply_markup=get_new_pres_inline_keyboard(),
+        )
     except errors.ServerError as e:
         logger.exception("Gemini ServerError:")
         if getattr(e, "code", None) == 503:
             await status_msg.edit_text(
                 "⏳ Sun'iy intellekt serverlarida hozir yuklama yuqori.\n"
-                "Iltimos, 10–15 soniyadan so'ng qayta urinib ko'ring."
+                "Iltimos, 10–15 soniyadan so'ng qayta urinib ko'ring.",
+                reply_markup=get_new_pres_inline_keyboard(),
             )
         else:
-            await status_msg.edit_text("⚠️ AI serverida vaqtinchalik xatolik yuz berdi. Qayta urinib ko'ring.")
+            await status_msg.edit_text(
+                "⚠️ AI serverida vaqtinchalik xatolik yuz berdi. Qayta urinib ko'ring.",
+                reply_markup=get_new_pres_inline_keyboard(),
+            )
     except Exception as e:
         logger.exception("Prezentatsiya yaratishda xatolik: %s", e)
         await status_msg.edit_text(
