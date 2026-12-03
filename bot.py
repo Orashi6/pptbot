@@ -10,6 +10,8 @@ import tempfile
 import textwrap
 import time
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Set, Tuple
@@ -31,7 +33,6 @@ from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
-    ReplyKeyboardRemove,
 )
 from aiohttp import web
 from google import genai
@@ -116,25 +117,36 @@ PRO_MAX_SLIDES = _parse_int_env("PRO_MAX_SLIDES", 20)
 MIN_SLIDES = 3
 PORT = _parse_int_env("PORT", 8080)
 
+# Asosiy menyu tugma matnlari
+BTN_CREATE_PRES = "📊 Prezentatsiya yaratish"
+BTN_PROFILE = "👤 Profil"
+BTN_PRO = "⭐ PRO obuna"
+BTN_HELP = "❓ Yordam"
+BTN_CANCEL = "❌ Bekor qilish"
+
 # ==============================================================================
-# DIZAYN SHABLONLARI, TILLAR VA USLUBLAR
+# DIZAYN SHABLONLARI, RANG MATEMATIKASI, TILLAR VA USLUBLAR
 # ==============================================================================
+RGB = Tuple[int, int, int]
+
+
 @dataclass(frozen=True)
 class ThemePalette:
     label: str
     template_path: str
-    bg_cover: Tuple[int, int, int]
-    bg_slide: Tuple[int, int, int]
-    header_bg: Tuple[int, int, int]
-    header_text: Tuple[int, int, int]
-    card_bg: Tuple[int, int, int]
-    card_border: Tuple[int, int, int]
-    primary: Tuple[int, int, int]
-    secondary: Tuple[int, int, int]
-    cover_title: Tuple[int, int, int]
-    cover_subtitle: Tuple[int, int, int]
-    body_text: Tuple[int, int, int]
-    muted_text: Tuple[int, int, int]
+    bg_cover: RGB
+    bg_slide: RGB
+    header_bg: RGB
+    header_text: RGB
+    card_bg: RGB
+    card_border: RGB
+    primary: RGB
+    secondary: RGB
+    badge_text: RGB
+    cover_title: RGB
+    cover_subtitle: RGB
+    body_text: RGB
+    muted_text: RGB
     font_name: str = "DejaVu Sans"
 
 
@@ -142,14 +154,15 @@ THEMES: Dict[str, ThemePalette] = {
     "dark": ThemePalette(
         label="🌙 Dark Modern",
         template_path="templates/template_dark.pptx",
-        bg_cover=(11, 17, 32),        # #0B1120
-        bg_slide=(15, 23, 42),        # #0F172A
-        header_bg=(22, 33, 58),       # #16213A
+        bg_cover=(11, 17, 32),
+        bg_slide=(15, 23, 42),
+        header_bg=(22, 33, 58),
         header_text=(248, 250, 252),
-        card_bg=(30, 41, 59),         # #1E293B
-        card_border=(56, 189, 248),   # #38BDF8
-        primary=(56, 189, 248),       # #38BDF8
-        secondary=(129, 140, 248),    # #818CF8
+        card_bg=(30, 41, 59),
+        card_border=(56, 189, 248),
+        primary=(56, 189, 248),
+        secondary=(129, 140, 248),
+        badge_text=(11, 17, 32),
         cover_title=(248, 250, 252),
         cover_subtitle=(186, 204, 226),
         body_text=(226, 232, 240),
@@ -158,14 +171,15 @@ THEMES: Dict[str, ThemePalette] = {
     "business": ThemePalette(
         label="💼 Business",
         template_path="templates/template_business.pptx",
-        bg_cover=(23, 37, 84),        # #172554
-        bg_slide=(232, 238, 246),     # #E8EEF6 (aniq ko'rinadigan och ko'k-kulrang)
-        header_bg=(30, 58, 138),      # #1E3A8A
+        bg_cover=(23, 37, 84),
+        bg_slide=(232, 238, 246),
+        header_bg=(30, 58, 138),
         header_text=(255, 255, 255),
         card_bg=(255, 255, 255),
         card_border=(191, 207, 228),
-        primary=(30, 58, 138),        # #1E3A8A
-        secondary=(217, 119, 6),      # #D97706 (Oltin aksent)
+        primary=(30, 58, 138),
+        secondary=(217, 119, 6),
+        badge_text=(255, 255, 255),
         cover_title=(255, 255, 255),
         cover_subtitle=(219, 234, 254),
         body_text=(30, 41, 59),
@@ -174,14 +188,15 @@ THEMES: Dict[str, ThemePalette] = {
     "minimal": ThemePalette(
         label="⚪ Minimalist",
         template_path="templates/template_minimal.pptx",
-        bg_cover=(24, 24, 37),        # Zamonaviy to'q grafit muqova
-        bg_slide=(241, 245, 249),     # #F1F5F9
+        bg_cover=(24, 24, 37),
+        bg_slide=(241, 245, 249),
         header_bg=(255, 255, 255),
         header_text=(15, 23, 42),
         card_bg=(255, 255, 255),
         card_border=(203, 213, 225),
-        primary=(79, 70, 229),        # #4F46E5
-        secondary=(14, 165, 233),     # #0EA5E9
+        primary=(79, 70, 229),
+        secondary=(14, 165, 233),
+        badge_text=(255, 255, 255),
         cover_title=(255, 255, 255),
         cover_subtitle=(203, 213, 225),
         body_text=(30, 41, 59),
@@ -190,14 +205,15 @@ THEMES: Dict[str, ThemePalette] = {
     "academic": ThemePalette(
         label="🌿 Akademik",
         template_path="templates/template_academic.pptx",
-        bg_cover=(20, 83, 45),        # #14532D
-        bg_slide=(236, 244, 238),     # #ECF4EE (yumshoq yashil-krem)
-        header_bg=(20, 83, 45),       # #14532D
+        bg_cover=(20, 83, 45),
+        bg_slide=(236, 244, 238),
+        header_bg=(20, 83, 45),
         header_text=(255, 255, 255),
         card_bg=(255, 255, 255),
         card_border=(187, 222, 198),
-        primary=(21, 128, 61),        # #15803D
-        secondary=(202, 138, 4),      # #CA8A04
+        primary=(21, 128, 61),
+        secondary=(202, 138, 4),
+        badge_text=(255, 255, 255),
         cover_title=(255, 255, 255),
         cover_subtitle=(220, 252, 231),
         body_text=(28, 39, 51),
@@ -206,14 +222,15 @@ THEMES: Dict[str, ThemePalette] = {
     "creative": ThemePalette(
         label="🚀 Kreativ Tech",
         template_path="templates/template_creative.pptx",
-        bg_cover=(38, 13, 82),        # Chuqur binafsha
-        bg_slide=(26, 16, 61),        # #1A103D (boy kreativ to'q fon)
-        header_bg=(46, 23, 102),      # #2E1766
+        bg_cover=(38, 13, 82),
+        bg_slide=(26, 16, 61),
+        header_bg=(46, 23, 102),
         header_text=(255, 255, 255),
-        card_bg=(42, 27, 94),         # #2A1B5E
-        card_border=(168, 85, 247),   # #A855F7
-        primary=(168, 85, 247),       # #A855F7
-        secondary=(236, 72, 153),     # #EC4899
+        card_bg=(42, 27, 94),
+        card_border=(168, 85, 247),
+        primary=(168, 85, 247),
+        secondary=(236, 72, 153),
+        badge_text=(255, 255, 255),
         cover_title=(255, 255, 255),
         cover_subtitle=(233, 213, 255),
         body_text=(243, 232, 255),
@@ -249,6 +266,104 @@ STYLES = {
     "simple": ("⚡ Oddiy / Tushunarli", "Sodda, ravon va har qanday tinglovchi oson tushunadigan uslubda"),
 }
 
+
+def _parse_hex_rgb(hex_str: str, fallback: RGB) -> RGB:
+    cleaned = (hex_str or "").strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(c * 2 for c in cleaned)
+    if re.fullmatch(r"[0-9a-fA-F]{6}", cleaned):
+        return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
+    return fallback
+
+
+def _luminance(rgb: RGB) -> float:
+    return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+
+def _mix_rgb(c1: RGB, c2: RGB, weight_c1: float) -> RGB:
+    w = max(0.0, min(1.0, weight_c1))
+    return (
+        int(round(c1[0] * w + c2[0] * (1.0 - w))),
+        int(round(c1[1] * w + c2[1] * (1.0 - w))),
+        int(round(c1[2] * w + c2[2] * (1.0 - w))),
+    )
+
+
+def _contrast_text_on(bg: RGB) -> RGB:
+    return (15, 23, 42) if _luminance(bg) > 155 else (255, 255, 255)
+
+
+def build_theme_from_ai(ai_theme: Optional["AIColorTheme"]) -> ThemePalette:
+    """AI tanlagan ranglarni kontrast va o'qilish qulayligi bo'yicha mukammallashtirib ThemePalette yasaydi."""
+    if ai_theme is None:
+        return THEMES["business"]
+
+    mood = (ai_theme.mood or "light").strip().lower()
+    is_dark = mood == "dark"
+
+    raw_cover = _parse_hex_rgb(ai_theme.bg_cover_hex, (23, 37, 84) if not is_dark else (15, 23, 42))
+    raw_primary = _parse_hex_rgb(ai_theme.primary_hex, (37, 99, 235))
+    raw_secondary = _parse_hex_rgb(ai_theme.secondary_hex, (245, 158, 11))
+
+    # Muqova foni doim chuqur va boy bo'lishi kerak (oq sarlavha chiroyli o'qilishi uchun)
+    bg_cover = _mix_rgb(raw_cover, (10, 14, 26), 0.55) if _luminance(raw_cover) > 115 else raw_cover
+
+    theme_name = (ai_theme.theme_name or "AI Avto-dizayn").strip()[:32]
+    mood_badge = "To'q" if is_dark else "Yorug'"
+    label = f"🤖 {theme_name} ({mood_badge})"
+
+    if is_dark:
+        # Qorong'u uslub: asosiy aksent yetarlicha yorqin bo'lishi kerak
+        primary = _mix_rgb(raw_primary, (255, 255, 255), 0.72) if _luminance(raw_primary) < 95 else raw_primary
+        secondary = _mix_rgb(raw_secondary, (255, 255, 255), 0.75) if _luminance(raw_secondary) < 105 else raw_secondary
+        bg_slide = _mix_rgb(bg_cover, (12, 16, 28), 0.45)
+        header_bg = _mix_rgb(bg_cover, primary, 0.82)
+        card_bg = _mix_rgb(bg_slide, (255, 255, 255), 0.90)
+        card_border = _mix_rgb(primary, card_bg, 0.55)
+        return ThemePalette(
+            label=label,
+            template_path="",
+            bg_cover=bg_cover,
+            bg_slide=bg_slide,
+            header_bg=header_bg,
+            header_text=(248, 250, 252),
+            card_bg=card_bg,
+            card_border=card_border,
+            primary=primary,
+            secondary=secondary,
+            badge_text=_contrast_text_on(primary),
+            cover_title=(248, 250, 252),
+            cover_subtitle=(203, 213, 225),
+            body_text=(232, 238, 246),
+            muted_text=(156, 173, 196),
+        )
+    else:
+        # Yorug' uslub: asosiy aksent yetarlicha to'yingan, slayd foni esa mavzuga mos yumshoq tusda
+        primary = _mix_rgb(raw_primary, (15, 23, 42), 0.75) if _luminance(raw_primary) > 165 else raw_primary
+        secondary = _mix_rgb(raw_secondary, (20, 20, 30), 0.80) if _luminance(raw_secondary) > 195 else raw_secondary
+        bg_slide = _mix_rgb(primary, (248, 250, 252), 0.10)
+        header_bg = bg_cover
+        card_bg = (255, 255, 255)
+        card_border = _mix_rgb(primary, (226, 232, 240), 0.30)
+        return ThemePalette(
+            label=label,
+            template_path="",
+            bg_cover=bg_cover,
+            bg_slide=bg_slide,
+            header_bg=header_bg,
+            header_text=_contrast_text_on(header_bg),
+            card_bg=card_bg,
+            card_border=card_border,
+            primary=primary,
+            secondary=secondary,
+            badge_text=_contrast_text_on(primary),
+            cover_title=(255, 255, 255),
+            cover_subtitle=_mix_rgb(secondary, (235, 242, 252), 0.18),
+            body_text=(28, 37, 50),
+            muted_text=(82, 98, 118),
+        )
+
+
 router = Router()
 db_pool: Optional[asyncpg.Pool] = None
 _gemini_clients: Dict[str, genai.Client] = {}
@@ -260,6 +375,18 @@ ACTIVE_GENERATIONS: Set[int] = set()
 # ==============================================================================
 # PYDANTIC SCHEMA
 # ==============================================================================
+class AIColorTheme(BaseModel):
+    theme_name: str = Field(
+        description="Mavzuga mos qisqa dizayn nomi (masalan: 'Tibbiyot moviy', 'Ekologiya yashil', 'Kiber tungi')"
+    )
+    mood: str = Field(
+        description="Dizayn kayfiyati: texnologiya/kosmos/kiber/kreativ uchun 'dark', ta'lim/tibbiyot/biznes/ekologiya/tarix uchun 'light'"
+    )
+    bg_cover_hex: str = Field(description="Muqova slaydi uchun chuqur asosiy HEX rang (masalan #0F2942)")
+    primary_hex: str = Field(description="Mavzuga mos asosiy aksent HEX rang (masalan #0284C7)")
+    secondary_hex: str = Field(description="Uyg'un qo'shimcha bezak HEX rang (masalan #F59E0B)")
+
+
 class SlideContent(BaseModel):
     title: str = Field(description="Slayd sarlavhasi (qisqa, 3-7 so'z)")
     points: List[str] = Field(description="Slaydning asosiy fikrlari (3-4 ta aniq va qisqa punkt)")
@@ -279,6 +406,10 @@ class PresentationData(BaseModel):
     conclusion_points: List[str] = Field(
         default_factory=list,
         description="Yakuniy xulosa slaydi uchun 2-3 ta eng muhim xulosa punkti",
+    )
+    color_theme: Optional[AIColorTheme] = Field(
+        default=None,
+        description="Mavzu, uslub va vaziyatga qarab AI tomonidan tanlangan mos ranglar palitrasi",
     )
 
 
@@ -412,17 +543,35 @@ def user_max_slides(user: asyncpg.Record, user_id: int) -> int:
 # ==============================================================================
 # KLAVIATURALAR
 # ==============================================================================
+def get_main_menu_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_CREATE_PRES)],
+            [KeyboardButton(text=BTN_PROFILE), KeyboardButton(text=BTN_PRO)],
+            [KeyboardButton(text=BTN_HELP)],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def get_cancel_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=BTN_CANCEL)]],
+        resize_keyboard=True,
+    )
+
+
 def get_count_keyboard(max_slides: int) -> ReplyKeyboardMarkup:
     if max_slides >= 20:
         buttons = [
             [KeyboardButton(text="5"), KeyboardButton(text="7"), KeyboardButton(text="10")],
             [KeyboardButton(text="12"), KeyboardButton(text="15"), KeyboardButton(text="20")],
-            [KeyboardButton(text="❌ Bekor qilish")],
+            [KeyboardButton(text=BTN_CANCEL)],
         ]
     else:
         buttons = [
             [KeyboardButton(text="5"), KeyboardButton(text="7"), KeyboardButton(text="10")],
-            [KeyboardButton(text="❌ Bekor qilish")],
+            [KeyboardButton(text=BTN_CANCEL)],
         ]
     return ReplyKeyboardMarkup(keyboard=buttons, resize_keyboard=True, one_time_keyboard=True)
 
@@ -432,7 +581,7 @@ def get_lang_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text=label, callback_data=f"lang:{key}")]
         for key, (label, _, _, _) in LANGUAGES.items()
     ]
-    buttons.append([InlineKeyboardButton(text="❌ Bekor qilish", callback_data="nav:cancel")])
+    buttons.append([InlineKeyboardButton(text=BTN_CANCEL, callback_data="nav:cancel")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
@@ -444,7 +593,7 @@ def get_style_keyboard() -> InlineKeyboardMarkup:
     buttons.append(
         [
             InlineKeyboardButton(text="⬅️ Orqaga", callback_data="nav:back_to_lang"),
-            InlineKeyboardButton(text="❌ Bekor qilish", callback_data="nav:cancel"),
+            InlineKeyboardButton(text=BTN_CANCEL, callback_data="nav:cancel"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=buttons)
@@ -452,16 +601,37 @@ def get_style_keyboard() -> InlineKeyboardMarkup:
 
 def get_template_keyboard() -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton(text=theme.label, callback_data=f"tpl:{key}")]
-        for key, theme in THEMES.items()
-    ]
-    buttons.append(
+        [
+            InlineKeyboardButton(
+                text="🤖 AI Avto-dizayn (Mavzuga mos ranglar) ✨",
+                callback_data="tpl:auto",
+            )
+        ],
+        [
+            InlineKeyboardButton(text=THEMES["dark"].label, callback_data="tpl:dark"),
+            InlineKeyboardButton(text=THEMES["business"].label, callback_data="tpl:business"),
+        ],
+        [
+            InlineKeyboardButton(text=THEMES["minimal"].label, callback_data="tpl:minimal"),
+            InlineKeyboardButton(text=THEMES["academic"].label, callback_data="tpl:academic"),
+        ],
+        [
+            InlineKeyboardButton(text=THEMES["creative"].label, callback_data="tpl:creative"),
+        ],
         [
             InlineKeyboardButton(text="⬅️ Orqaga", callback_data="nav:back_to_style"),
-            InlineKeyboardButton(text="❌ Bekor qilish", callback_data="nav:cancel"),
+            InlineKeyboardButton(text=BTN_CANCEL, callback_data="nav:cancel"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def get_new_pres_inline_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="➕ Yangi prezentatsiya yaratish", callback_data="action:new_pres")]
         ]
     )
-    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 async def get_pro_keyboard(user_id: int) -> InlineKeyboardMarkup:
@@ -538,7 +708,6 @@ async def generate_with_fallback(contents: str, config: types.GenerateContentCon
     bad_keys: Set[str] = set()
     now = time.monotonic()
 
-    # Cooldown'da bo'lmagan modellarni birinchi sinaymiz; hammasi cooldown'da bo'lsa baribir hammasini sinaymiz
     active_models = [m for m in GEMINI_MODELS if _model_cooldown_until.get(m, 0) <= now]
     cooling_models = [m for m in GEMINI_MODELS if _model_cooldown_until.get(m, 0) > now]
     ordered_models = active_models + cooling_models
@@ -597,7 +766,6 @@ async def generate_with_fallback(contents: str, config: types.GenerateContentCon
                     break
 
                 if code in (500, 502, 503, 504):
-                    # 503 model bo'yicha umumiy yuklama -> boshqa kalitlarda vaqt yo'qotmay, keyingi modelga o'tamiz!
                     _model_cooldown_until[model_name] = time.monotonic() + 90
                     skip_model = True
                     break
@@ -607,7 +775,6 @@ async def generate_with_fallback(contents: str, config: types.GenerateContentCon
                     continue
 
                 if code == 429:
-                    # Kunlik limit tugagan bo'lsa 30 daqiqa, oddiy rate limit bo'lsa 60 soniya o'tkazib yuboramiz
                     cooldown = 1800 if ("PerDay" in err_text or "per day" in err_text.lower()) else 60
                     _key_model_cooldown_until[(model_name, api_key)] = time.monotonic() + cooldown
                     continue
@@ -642,8 +809,8 @@ async def generate_presentation_content(
     lang_instruction: str,
     style_instruction: str,
     is_document: bool = False,
+    auto_color: bool = False,
 ) -> PresentationData:
-    # Muqova (1) + Mazmunli slaydlar (slide_count - 2) + Xulosa slaydi (1) = slide_count
     content_slides_count = max(1, slide_count - 2)
 
     if is_document:
@@ -654,6 +821,15 @@ async def generate_presentation_content(
         )
     else:
         task_desc = f"Mavzu: '{source_text}'. Ushbu mavzu bo'yicha professional prezentatsiya tayyorla."
+
+    color_requirement = (
+        "\n8. 'color_theme' maydonini ALBATTA to'ldir: mavzu, uslub va taqdimot vaziyatiga eng mos "
+        "professional ranglar palitrasini tanla! Masalan: IT/kiber/kosmos/AI uchun to'q ('dark') zamonaviy ranglar; "
+        "tibbiyot/ta'lim/ekologiya/biznes/tarix/san'at uchun esa mavzuga xos yorug' ('light') yoki chuqur "
+        "garmonik HEX ranglar (bg_cover_hex, primary_hex, secondary_hex) tanla."
+        if auto_color
+        else ""
+    )
 
     prompt = (
         f"{task_desc}\n\n"
@@ -666,6 +842,7 @@ async def generate_presentation_content(
         "5. Har bir slayd uchun 'image_query' maydoniga rasm topishga qulay 2-4 so'zdan iborat INGLIZCHA kalit so'z yoz.\n"
         "6. Har bir slayd uchun 'speaker_notes' maydoniga ma'ruzachi og'zaki aytishi uchun 2 ta qisqa jumla yoz.\n"
         "7. 'conclusion_points' maydoniga prezentatsiyani yakunlovchi 3 ta eng muhim xulosa punktini yoz."
+        f"{color_requirement}"
     )
 
     config_kwargs = {
@@ -833,7 +1010,7 @@ async def fetch_wikimedia_image(
     used_urls: Set[str],
 ) -> Optional[io.BytesIO]:
     url = "https://commons.wikimedia.org/w/api.php"
-    headers = {"User-Agent": "TelegramPresentationBot/2.1 (https://t.me/giftolishbot)"}
+    headers = {"User-Agent": "TelegramPresentationBot/2.2 (https://t.me/giftolishbot)"}
     params = {
         "action": "query",
         "format": "json",
@@ -905,8 +1082,16 @@ async def fetch_all_slide_images(slides: List[SlideContent]) -> List[Optional[io
 
 
 # ==============================================================================
-# .PPTX YIG'ISH (HAR QANDAY VIEWERDA RANG-BARANG KO'RINADIGAN ZAMONAVIY DIZAYN)
+# .PPTX YIG'ISH (100% TOZA OOXML — POWERPOINT, KEYNOTE, MOBILDA BEHATO OCHILADI)
 # ==============================================================================
+_INVALID_XML_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_xml_text(text: str) -> str:
+    """XML 1.0 uchun taqiqlangan boshqaruv belgilarini tozalaydi (PPTX buzilishining oldini oladi)."""
+    return _INVALID_XML_CHARS_RE.sub("", text or "").strip()
+
+
 def calculate_optimal_font_size(points: List[str], has_image: bool) -> Pt:
     total_chars = sum(len(p) for p in points)
     count = len(points)
@@ -916,7 +1101,7 @@ def calculate_optimal_font_size(points: List[str], has_image: bool) -> Pt:
         if total_chars > 270:
             return Pt(16)
         if total_chars > 180:
-            return Pt(17.5)
+            return Pt(17)
         return Pt(19)
     else:
         if total_chars > 460 or count >= 5:
@@ -926,43 +1111,40 @@ def calculate_optimal_font_size(points: List[str], has_image: bool) -> Pt:
         return Pt(20)
 
 
-def _set_slide_bg(slide, color: Tuple[int, int, int]) -> None:
-    """Ham <p:bg>, ham to'liq o'lchamli fon to'rtburchagi qo'shadi (iOS/Android/WPS da 100% ishlaydi)."""
-    fill = slide.background.fill
-    fill.solid()
-    fill.fore_color.rgb = RGBColor(*color)
-
-    bg_rect = slide.shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(13.333), Inches(7.5)
-    )
-    bg_rect.fill.solid()
-    bg_rect.fill.fore_color.rgb = RGBColor(*color)
-    bg_rect.line.fill.background()
-
-
 def _add_rect(
     slide,
     left,
     top,
     width,
     height,
-    color: Tuple[int, int, int],
+    color: RGB,
     rounded: bool = False,
-    border_color: Optional[Tuple[int, int, int]] = None,
-    border_pt: float = 1.25,
+    border_color: Optional[RGB] = None,
+    border_pt: int = 1,
 ):
+    """
+    Toza OOXML to'rtburchak chizadi:
+    - shape.line.fill.background() va shape.adjustments ishlatilmaydi (PowerPoint/iOS/Keynote
+      da faylni 'corrupted' deb rad etuvchi asosiy python-pptx xatolaridan qochish uchun).
+    """
     shape_type = MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
     shape = slide.shapes.add_shape(shape_type, left, top, width, height)
     shape.fill.solid()
     shape.fill.fore_color.rgb = RGBColor(*color)
+
     if border_color is not None:
         shape.line.color.rgb = RGBColor(*border_color)
         shape.line.width = Pt(border_pt)
     else:
-        shape.line.fill.background()
-    if rounded and shape.adjustments:
-        shape.adjustments[0] = 0.04
+        # Chiziqni noFill orqali buzmasdan, fon rangida 0pt qilib yashiramiz
+        shape.line.color.rgb = RGBColor(*color)
+        shape.line.width = Pt(0)
     return shape
+
+
+def _set_slide_bg(slide, color: RGB) -> None:
+    """To'liq o'lchamli fon to'rtburchagi chizadi (slide.background XML xatosiz 100% ishlaydi)."""
+    _add_rect(slide, Inches(0), Inches(0), Inches(13.333), Inches(7.5), color)
 
 
 def _set_run_text(
@@ -970,30 +1152,29 @@ def _set_run_text(
     text: str,
     font_name: str,
     font_size: Pt,
-    color: Tuple[int, int, int],
+    color: RGB,
     bold: bool = False,
     align: Optional[PP_ALIGN] = None,
 ) -> None:
-    """Matnni aynan Run darajasida formatlaydi — barcha mobil va desktop PPTX dasturlarda bir xil ko'rinadi."""
     if align is not None:
         paragraph.alignment = align
     run = paragraph.add_run()
-    run.text = text
+    run.text = _clean_xml_text(text)
     run.font.name = font_name
     run.font.size = font_size
     run.font.bold = bold
     run.font.color.rgb = RGBColor(*color)
 
 
-def _set_notes(slide, notes_text: str) -> None:
-    if not notes_text:
-        return
-    try:
-        notes_slide = slide.notes_slide
-        tf = notes_slide.notes_text_frame
-        tf.text = notes_text.strip()
-    except Exception:
-        pass
+def _validate_pptx_archive(pptx_path: str) -> None:
+    """Yaratilgan .pptx ichidagi barcha XML fayllarni tekshiradi."""
+    with zipfile.ZipFile(pptx_path, "r") as zf:
+        bad_file = zf.testzip()
+        if bad_file:
+            raise RuntimeError(f"PPTX ZIP buzilgan: {bad_file}")
+        for name in zf.namelist():
+            if name.endswith((".xml", ".rels")):
+                ET.fromstring(zf.read(name))
 
 
 def _build_styled_pptx(
@@ -1011,9 +1192,11 @@ def _build_styled_pptx(
     blank_layout = prs.slide_layouts[6]
 
     _, _, conclusion_heading, thank_you_text = LANGUAGES[lang_key]
-    total_slides = len(data.slides) + 2  # Cover + Content + Closing
+    total_slides = len(data.slides) + 2
     today_str = datetime.now().strftime("%d.%m.%Y")
     clean_style_badge = re.sub(r"^[^\w]+", "", style_label).strip().upper() or "PRESENTATION"
+    main_title_clean = _clean_xml_text(data.main_title)
+    subtitle_clean = _clean_xml_text(data.subtitle)
 
     # ------------------------------------------------------------------
     # 1. MUQOVA SLAYDI (COVER SLIDE)
@@ -1021,24 +1204,24 @@ def _build_styled_pptx(
     cover = prs.slides.add_slide(blank_layout)
     _set_slide_bg(cover, theme.bg_cover)
 
-    # Chap aksent chizig'i va o'ng geometrik dizayn paneli
     _add_rect(cover, Inches(0), Inches(0), Inches(0.35), Inches(7.5), theme.primary)
     _add_rect(cover, Inches(10.55), Inches(0), Inches(2.783), Inches(7.5), theme.primary)
     _add_rect(cover, Inches(10.18), Inches(0), Inches(0.37), Inches(7.5), theme.secondary)
     _add_rect(cover, Inches(11.15), Inches(1.1), Inches(1.6), Inches(1.6), theme.bg_cover, rounded=True)
-    _add_rect(cover, Inches(11.15), Inches(3.15), Inches(1.6), Inches(0.22), theme.secondary, rounded=True)
-    _add_rect(cover, Inches(11.15), Inches(3.6), Inches(1.1), Inches(0.22), theme.bg_cover, rounded=True)
+    _add_rect(cover, Inches(11.15), Inches(3.15), Inches(1.6), Inches(0.22), theme.secondary)
+    _add_rect(cover, Inches(11.15), Inches(3.6), Inches(1.1), Inches(0.22), theme.bg_cover)
 
-    # Yuqori uslub nishoni (badge)
-    badge = _add_rect(cover, Inches(0.95), Inches(0.95), Inches(3.4), Inches(0.5), theme.primary, rounded=True)
-    badge_tf = badge.text_frame
+    # Yuqori uslub nishoni (alohida fon + alohida textbox — 100% moslik)
+    _add_rect(cover, Inches(0.95), Inches(0.95), Inches(3.4), Inches(0.5), theme.primary, rounded=True)
+    badge_tb = cover.shapes.add_textbox(Inches(0.95), Inches(0.95), Inches(3.4), Inches(0.5))
+    badge_tf = badge_tb.text_frame
     badge_tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     _set_run_text(
         badge_tf.paragraphs[0],
         clean_style_badge,
         theme.font_name,
-        Pt(11.5),
-        (255, 255, 255),
+        Pt(11),
+        theme.badge_text,
         bold=True,
         align=PP_ALIGN.CENTER,
     )
@@ -1049,14 +1232,13 @@ def _build_styled_pptx(
     title_tf.word_wrap = True
     _set_run_text(
         title_tf.paragraphs[0],
-        data.main_title,
+        main_title_clean,
         theme.font_name,
-        Pt(34 if len(data.main_title) > 55 else 42),
+        Pt(34 if len(main_title_clean) > 55 else 42),
         theme.cover_title,
         bold=True,
     )
 
-    # Ajratuvchi aksent chiziq
     _add_rect(cover, Inches(0.95), Inches(4.4), Inches(2.3), Inches(0.09), theme.secondary)
 
     # Tavsif (subtitle)
@@ -1065,14 +1247,15 @@ def _build_styled_pptx(
     sub_tf.word_wrap = True
     _set_run_text(
         sub_tf.paragraphs[0],
-        data.subtitle,
+        subtitle_clean,
         theme.font_name,
         Pt(19),
         theme.cover_subtitle,
     )
 
-    # Pastki muallif va sana
-    footer_meta = f"{author_name}  •  {today_str}" if author_name else today_str
+    # Muallif va sana
+    clean_author = _clean_xml_text(author_name)
+    footer_meta = f"{clean_author}  •  {today_str}" if clean_author else today_str
     meta_box = cover.shapes.add_textbox(Inches(0.95), Inches(6.55), Inches(8.5), Inches(0.45))
     _set_run_text(
         meta_box.text_frame.paragraphs[0],
@@ -1085,40 +1268,42 @@ def _build_styled_pptx(
     # ------------------------------------------------------------------
     # 2. MAZMUNLI SLAYDLAR (CONTENT SLIDES)
     # ------------------------------------------------------------------
-    short_main_title = data.main_title[:48] + ("..." if len(data.main_title) > 48 else "")
+    short_main_title = main_title_clean[:48] + ("..." if len(main_title_clean) > 48 else "")
 
     for idx, (slide_info, img_stream) in enumerate(zip(data.slides, images), start=2):
         slide = prs.slides.add_slide(blank_layout)
         _set_slide_bg(slide, theme.bg_slide)
 
-        # To'liq yuqori sarlavha paneli (header banner)
+        # Header banner
         _add_rect(slide, Inches(0), Inches(0), Inches(13.333), Inches(1.22), theme.header_bg)
         _add_rect(slide, Inches(0), Inches(1.22), Inches(13.333), Inches(0.06), theme.secondary)
 
         # Slayd raqami nishoni
-        num_badge = _add_rect(slide, Inches(0.6), Inches(0.32), Inches(0.72), Inches(0.58), theme.primary, rounded=True)
-        ntf = num_badge.text_frame
-        ntf.vertical_anchor = MSO_ANCHOR.MIDDLE
+        _add_rect(slide, Inches(0.6), Inches(0.32), Inches(0.72), Inches(0.58), theme.primary, rounded=True)
+        num_tb = slide.shapes.add_textbox(Inches(0.6), Inches(0.32), Inches(0.72), Inches(0.58))
+        num_tf = num_tb.text_frame
+        num_tf.vertical_anchor = MSO_ANCHOR.MIDDLE
         _set_run_text(
-            ntf.paragraphs[0],
+            num_tf.paragraphs[0],
             f"{idx - 1:02d}",
             theme.font_name,
             Pt(16),
-            (255, 255, 255),
+            theme.badge_text,
             bold=True,
             align=PP_ALIGN.CENTER,
         )
 
         # Slayd sarlavhasi
+        slide_title_clean = _clean_xml_text(slide_info.title)
         st_box = slide.shapes.add_textbox(Inches(1.5), Inches(0.24), Inches(11.2), Inches(0.76))
         st_tf = st_box.text_frame
         st_tf.word_wrap = True
         st_tf.vertical_anchor = MSO_ANCHOR.MIDDLE
         _set_run_text(
             st_tf.paragraphs[0],
-            slide_info.title,
+            slide_title_clean,
             theme.font_name,
-            Pt(23 if len(slide_info.title) > 48 else 26),
+            Pt(23 if len(slide_title_clean) > 48 else 26),
             theme.header_text,
             bold=True,
         )
@@ -1135,9 +1320,8 @@ def _build_styled_pptx(
                 card_width, img_width = Inches(6.43), Inches(5.25)
 
             img_top = Inches(1.92)
-            img_height = Inches(3.94)  # 4:3 nisbat
+            img_height = Inches(3.94)
 
-            # Rasm orqasidagi aksent ramka
             _add_rect(
                 slide,
                 img_left + Inches(0.12),
@@ -1161,7 +1345,7 @@ def _build_styled_pptx(
             card_left = Inches(0.65)
             card_width = Inches(12.03)
 
-        # Matn kartasi (aniq chegarali)
+        # Matn kartasi
         card_top = Inches(1.62)
         card_height = Inches(5.1)
         _add_rect(
@@ -1173,9 +1357,8 @@ def _build_styled_pptx(
             theme.card_bg,
             rounded=True,
             border_color=theme.card_border,
-            border_pt=1.2,
+            border_pt=1,
         )
-        # Karta chap aksent chizig'i
         _add_rect(slide, card_left, card_top + Inches(0.25), Inches(0.1), card_height - Inches(0.5), theme.primary)
 
         # Punktlar matni
@@ -1196,7 +1379,7 @@ def _build_styled_pptx(
             p.line_spacing = 1.22
 
             _set_run_text(p, "▪  ", theme.font_name, font_size, theme.primary, bold=True)
-            _set_run_text(p, point.strip(), theme.font_name, font_size, theme.body_text)
+            _set_run_text(p, point, theme.font_name, font_size, theme.body_text)
 
         # Pastki footer
         f_left = slide.shapes.add_textbox(Inches(0.65), Inches(6.95), Inches(9.5), Inches(0.35))
@@ -1204,7 +1387,7 @@ def _build_styled_pptx(
             f_left.text_frame.paragraphs[0],
             short_main_title,
             theme.font_name,
-            Pt(10.5),
+            Pt(10),
             theme.muted_text,
         )
 
@@ -1213,13 +1396,11 @@ def _build_styled_pptx(
             f_right.text_frame.paragraphs[0],
             f"{idx} / {total_slides}",
             theme.font_name,
-            Pt(10.5),
+            Pt(10),
             theme.muted_text,
             bold=True,
             align=PP_ALIGN.RIGHT,
         )
-
-        _set_notes(slide, slide_info.speaker_notes)
 
     # ------------------------------------------------------------------
     # 3. YAKUNIY XULOSA VA RAHMAT SLAYDI (CLOSING SLIDE)
@@ -1250,7 +1431,7 @@ def _build_styled_pptx(
         p.space_after = Pt(16)
         p.line_spacing = 1.25
         _set_run_text(p, "✓  ", theme.font_name, Pt(20), theme.primary, bold=True)
-        _set_run_text(p, point.strip(), theme.font_name, Pt(19), theme.cover_title)
+        _set_run_text(p, point, theme.font_name, Pt(19), theme.cover_title)
 
     ty_box = closing.shapes.add_textbox(Inches(0.95), Inches(5.65), Inches(11.4), Inches(0.9))
     _set_run_text(
@@ -1263,21 +1444,19 @@ def _build_styled_pptx(
     )
 
     prs.save(output_path)
+    _validate_pptx_archive(output_path)
 
 
 def build_pptx_with_template(
     data: PresentationData,
     images: List[Optional[io.BytesIO]],
-    tpl_key: str,
+    theme: ThemePalette,
     lang_key: str,
     style_label: str,
     author_name: str,
     output_path: str,
 ) -> None:
-    theme = THEMES[tpl_key]
-
-    # Faqat USE_CUSTOM_TEMPLATES=true yoqilganda va shablon fayli mavjud bo'lganda tashqi shablon ishlatiladi
-    if USE_CUSTOM_TEMPLATES and os.path.exists(theme.template_path):
+    if USE_CUSTOM_TEMPLATES and theme.template_path and os.path.exists(theme.template_path):
         prs = Presentation(theme.template_path)
         for i in range(len(prs.slides) - 1, -1, -1):
             rId = prs.slides._sldIdLst[i].rId
@@ -1286,17 +1465,17 @@ def build_pptx_with_template(
 
         cover = prs.slides.add_slide(prs.slide_layouts[0])
         if cover.shapes.title:
-            cover.shapes.title.text = data.main_title
+            cover.shapes.title.text = _clean_xml_text(data.main_title)
         for shape in cover.placeholders:
             if shape.placeholder_format.idx == 1:
-                shape.text = data.subtitle
+                shape.text = _clean_xml_text(data.subtitle)
                 break
 
         content_layout = prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0]
         for slide_info, img_stream in zip(data.slides, images):
             slide = prs.slides.add_slide(content_layout)
             if slide.shapes.title:
-                slide.shapes.title.text = slide_info.title
+                slide.shapes.title.text = _clean_xml_text(slide_info.title)
 
             body_shape = next((s for s in slide.placeholders if s.placeholder_format.idx == 1), None)
             if body_shape:
@@ -1320,9 +1499,8 @@ def build_pptx_with_template(
                 except Exception as img_err:
                     logger.warning("Shablonda rasm qo'yishda xato: %s", img_err)
 
-            _set_notes(slide, slide_info.speaker_notes)
-
         prs.save(output_path)
+        _validate_pptx_archive(output_path)
         return
 
     _build_styled_pptx(
@@ -1371,7 +1549,7 @@ def _draw_wrapped_text(
     y: int,
     max_width_px: int,
     font: ImageFont.ImageFont,
-    color: Tuple[int, int, int],
+    color: RGB,
     line_spacing: int = 10,
     max_lines: int = 10,
 ) -> int:
@@ -1402,15 +1580,14 @@ def _draw_wrapped_text(
 def render_slides_to_pdf_pillow(
     data: PresentationData,
     images: List[Optional[io.BytesIO]],
-    tpl_key: str,
+    theme: ThemePalette,
     lang_key: str,
     style_label: str,
     author_name: str,
     pdf_path: str,
 ) -> Optional[str]:
-    """LibreOffice (soffice) o'rnatilmagan serverlarda ham to'liq rangli PDF chizib beradi."""
+    """LibreOffice (soffice) o'rnatilmagan serverlarda ham to'liq rangli HD PDF chizib beradi."""
     try:
-        theme = THEMES[tpl_key]
         _, _, conclusion_heading, thank_you_text = LANGUAGES[lang_key]
         W, H = 1600, 900
         total_slides = len(data.slides) + 2
@@ -1422,7 +1599,6 @@ def render_slides_to_pdf_pillow(
         f_cover_sub = _load_ttf(28, bold=False)
         f_badge = _load_ttf(18, bold=True)
         f_header = _load_ttf(34, bold=True)
-        f_body = _load_ttf(25, bold=False)
         f_meta = _load_ttf(18, bold=False)
         f_closing_title = _load_ttf(46, bold=True)
         f_thanks = _load_ttf(40, bold=True)
@@ -1437,7 +1613,7 @@ def render_slides_to_pdf_pillow(
         d.rounded_rectangle([1335, 370, 1530, 398], radius=10, fill=theme.secondary)
 
         d.rounded_rectangle([115, 110, 520, 170], radius=14, fill=theme.primary)
-        d.text((145, 128), clean_style[:26], font=f_badge, fill=(255, 255, 255))
+        d.text((145, 128), clean_style[:26], font=f_badge, fill=theme.badge_text)
 
         y_after = _draw_wrapped_text(d, data.main_title, 115, 225, 1050, f_cover_title, theme.cover_title, 14, 4)
         bar_y = max(y_after + 24, 490)
@@ -1456,7 +1632,7 @@ def render_slides_to_pdf_pillow(
             d.rectangle([0, 146, W, 154], fill=theme.secondary)
 
             d.rounded_rectangle([72, 38, 158, 108], radius=12, fill=theme.primary)
-            d.text((95, 55), f"{idx - 1:02d}", font=_load_ttf(26, bold=True), fill=(255, 255, 255))
+            d.text((95, 55), f"{idx - 1:02d}", font=_load_ttf(26, bold=True), fill=theme.badge_text)
             _draw_wrapped_text(d, s.title, 185, 45, 1340, f_header, theme.header_text, 6, 2)
 
             has_img = img_stream is not None
@@ -1531,7 +1707,7 @@ def convert_pptx_to_pdf(
     output_dir: str,
     data: PresentationData,
     images: List[Optional[io.BytesIO]],
-    tpl_key: str,
+    theme: ThemePalette,
     lang_key: str,
     style_label: str,
     author_name: str,
@@ -1566,7 +1742,7 @@ def convert_pptx_to_pdf(
     return render_slides_to_pdf_pillow(
         data=data,
         images=images,
-        tpl_key=tpl_key,
+        theme=theme,
         lang_key=lang_key,
         style_label=style_label,
         author_name=author_name,
@@ -1575,8 +1751,32 @@ def convert_pptx_to_pdf(
 
 
 # ==============================================================================
-# FOYDALANUVCHI KOMANDALARI
+# FOYDALANUVCHI KOMANDALARI VA ASOSIY MENYU TUGMALARI
 # ==============================================================================
+async def _prompt_new_presentation(message: Message, state: FSMContext, user_id: int, full_name: str) -> None:
+    await state.clear()
+    user = await check_and_get_user(user_id, full_name)
+    if not user["is_pro"] and user_id != ADMIN_ID and user["weekly_used"] >= WEEKLY_FREE_LIMIT:
+        kb = await get_pro_keyboard(user_id)
+        await message.answer(
+            f"🚫 <b>Haftalik bepul limitingiz tugadi ({WEEKLY_FREE_LIMIT}/{WEEKLY_FREE_LIMIT})!</b>\n\n"
+            "Yangi limit ochilishini kutishingiz yoki cheksiz foydalanish uchun "
+            "<b>PRO obuna</b> olishingiz mumkin:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=kb,
+        )
+        return
+
+    await message.answer(
+        "📌 <b>Prezentatsiya mavzusini yozing</b>, uzun matn yuboring yoki "
+        "<b>.pdf / .docx / .txt</b> fayl tashlang:\n\n"
+        "<i>Masalan: Sun'iy intellektning ta'limdagi o'rni</i>",
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_cancel_keyboard(),
+    )
+    await state.set_state(PresStates.waiting_for_source)
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
@@ -1592,46 +1792,64 @@ async def cmd_start(message: Message, state: FSMContext):
     await message.answer(
         f"👋 Salom, <b>{first_name}</b>!\n"
         f"{status_text}\n\n"
-        "📌 <b>Prezentatsiya mavzusini yozing</b>, uzun matn yuboring yoki "
-        "<b>.pdf / .docx / .txt</b> fayl tashlang:\n\n"
-        "✨ <i>Imkoniyatlar: 5 xil zamonaviy dizayn, avtomatik rasmlar, "
-        "ma'ruzachi eslatmalari va PDF nusxa!</i>\n"
-        "<i>💎 PRO obuna: /pro | 👤 Profil: /profile | ❓ Yordam: /help</i>",
+        f"Prezentatsiya yaratish uchun pastdagi <b>«{BTN_CREATE_PRES}»</b> tugmasini bosing "
+        "yoki mavzu / <b>.pdf / .docx / .txt</b> faylni to'g'ridan-to'g'ri yuboring!\n\n"
+        "✨ <i>AI mavzu va uslubga qarab mos ranglar palitrasini avtomatik tanlaydi, "
+        "rasmlar qo'shadi va tayyor .pptx + .pdf fayllarni beradi!</i>",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardRemove(),
+        reply_markup=get_main_menu_keyboard(),
     )
-    await state.set_state(PresStates.waiting_for_source)
+
+
+@router.message(F.text == BTN_CREATE_PRES)
+async def btn_create_presentation(message: Message, state: FSMContext):
+    await _prompt_new_presentation(
+        message, state, message.from_user.id, message.from_user.full_name
+    )
+
+
+@router.callback_query(F.data == "action:new_pres")
+async def cb_new_presentation(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    await _prompt_new_presentation(
+        callback.message, state, callback.from_user.id, callback.from_user.full_name
+    )
 
 
 @router.message(Command("cancel"))
-@router.message(F.text == "❌ Bekor qilish")
+@router.message(F.text == BTN_CANCEL)
 async def cmd_cancel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
-        "❌ Amal bekor qilindi.\n\nYangi prezentatsiya yaratish uchun mavzu yozing yoki /start bosing.",
-        reply_markup=ReplyKeyboardRemove(),
+        f"❌ Amal bekor qilindi.\n\nYangi prezentatsiya yaratish uchun <b>«{BTN_CREATE_PRES}»</b> tugmasini bosing.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=get_main_menu_keyboard(),
     )
 
 
 @router.message(Command("help"))
-async def cmd_help(message: Message):
+@router.message(F.text == BTN_HELP)
+async def cmd_help(message: Message, state: FSMContext):
+    await state.clear()
     await message.answer(
         "❓ <b>Botdan foydalanish yo'riqnomasi:</b>\n\n"
-        "1️⃣ Mavzu yozing (masalan: <i>Sun'iy intellekt kelajagi</i>), uzun maqola tashlang "
-        "yoki <b>.pdf / .docx / .txt</b> hujjat yuboring.\n"
+        f"1️⃣ <b>«{BTN_CREATE_PRES}»</b> tugmasini bosing va mavzu yozing yoki "
+        "<b>.pdf / .docx / .txt</b> hujjat yuboring.\n"
         f"2️⃣ Slaydlar sonini tanlang (Bepul: {MIN_SLIDES}–{FREE_MAX_SLIDES}, PRO: {MIN_SLIDES}–{PRO_MAX_SLIDES}).\n"
         "3️⃣ Tilni tanlang (🇺🇿 O'zbek, 🇷🇺 Rus, 🇬🇧 Ingliz).\n"
         "4️⃣ Taqdimot uslubini tanlang (Akademik, Biznes, Kreativ, Oddiy).\n"
-        "5️⃣ Dizayn shablonini tanlang — bot <b>.pptx</b> va <b>.pdf</b> fayllarni tayyorlab beradi!\n\n"
-        "💡 <b>Maslahat:</b> PowerPoint fayl ichida har bir slayd uchun "
-        "<i>Ma'ruzachi eslatmalari (Speaker Notes)</i> ham qo'shiladi.\n\n"
+        "5️⃣ Dizaynni tanlang — <b>🤖 AI Avto-dizayn</b> mavzu va uslubga qarab eng mos "
+        "ranglarni o'zi tanlab beradi (yoki tayyor shablonlardan tanlashingiz mumkin)!\n\n"
         "Komandalar: /start • /profile • /pro • /cancel",
         parse_mode=ParseMode.HTML,
+        reply_markup=get_main_menu_keyboard(),
     )
 
 
 @router.message(Command("profile"))
-async def cmd_profile(message: Message):
+@router.message(F.text == BTN_PROFILE)
+async def cmd_profile(message: Message, state: FSMContext):
+    await state.clear()
     user = await check_and_get_user(message.from_user.id, message.from_user.full_name)
     full_name = html.escape(message.from_user.full_name or "Foydalanuvchi")
     is_pro = user["is_pro"] or message.from_user.id == ADMIN_ID
@@ -1659,12 +1877,14 @@ async def cmd_profile(message: Message):
         f"{limit_line}\n"
         f"🎯 Jami yaratilgan prezentatsiyalar: <b>{user['total_generated']} ta</b>",
         parse_mode=ParseMode.HTML,
-        reply_markup=kb,
+        reply_markup=kb or get_main_menu_keyboard(),
     )
 
 
 @router.message(Command("pro"))
-async def cmd_pro(message: Message):
+@router.message(F.text == BTN_PRO)
+async def cmd_pro(message: Message, state: FSMContext):
+    await state.clear()
     kb = await get_pro_keyboard(message.from_user.id)
     await message.answer(
         "⭐ <b>PRO obuna imkoniyatlari:</b>\n\n"
@@ -1814,7 +2034,7 @@ async def process_count(message: Message, state: FSMContext):
     await message.answer(
         f"📑 Slaydlar soni: <b>{count} ta</b>",
         parse_mode=ParseMode.HTML,
-        reply_markup=ReplyKeyboardRemove(),
+        reply_markup=get_main_menu_keyboard(),
     )
     await message.answer(
         "🌐 <b>Prezentatsiya tilini tanlang:</b>",
@@ -1829,7 +2049,7 @@ async def nav_cancel(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.answer("Bekor qilindi")
     await callback.message.edit_text(
-        "❌ Prezentatsiya yaratish bekor qilindi.\n\nYana boshlash uchun mavzu yozing yoki /start bosing."
+        f"❌ Prezentatsiya yaratish bekor qilindi.\n\nYana boshlash uchun «{BTN_CREATE_PRES}» tugmasini bosing."
     )
 
 
@@ -1837,7 +2057,7 @@ async def nav_cancel(callback: CallbackQuery, state: FSMContext):
 async def nav_back_to_lang(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     if "source_text" not in data:
-        await callback.answer("Sessiya eskirgan, /start bosing", show_alert=True)
+        await callback.answer("Sessiya eskirgan, qaytadan boshlang", show_alert=True)
         return
     await callback.answer()
     await callback.message.edit_text(
@@ -1853,7 +2073,7 @@ async def nav_back_to_style(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     lang_key = data.get("lang_key")
     if not lang_key or lang_key not in LANGUAGES:
-        await callback.answer("Sessiya eskirgan, /start bosing", show_alert=True)
+        await callback.answer("Sessiya eskirgan, qaytadan boshlang", show_alert=True)
         return
     await callback.answer()
     await callback.message.edit_text(
@@ -1896,7 +2116,8 @@ async def process_style(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.edit_text(
         f"🌐 Til: <b>{LANGUAGES[lang_key][0]}</b> | ✍️ <b>{STYLES[style_key][0]}</b>\n\n"
-        "🎨 <b>Dizayn shablonini tanlang:</b>",
+        "🎨 <b>Rang va dizaynni tanlang:</b>\n"
+        "<i>Tavsiya: «🤖 AI Avto-dizayn» mavzu va uslubga qarab eng mos ranglarni o'zi qo'yib beradi!</i>",
         parse_mode=ParseMode.HTML,
         reply_markup=get_template_keyboard(),
     )
@@ -1906,7 +2127,8 @@ async def process_style(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(PresStates.waiting_for_template, F.data.startswith("tpl:"))
 async def process_template(callback: CallbackQuery, state: FSMContext):
     tpl_key = callback.data.split(":", 1)[1]
-    if tpl_key not in THEMES:
+    is_auto_color = tpl_key == "auto"
+    if not is_auto_color and tpl_key not in THEMES:
         await callback.answer("Xato shablon", show_alert=True)
         return
 
@@ -1931,23 +2153,23 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
 
     data = await state.get_data()
     if "source_text" not in data or "lang_key" not in data:
-        await callback.answer("Sessiya eskirgan, /start bosing", show_alert=True)
+        await callback.answer("Sessiya eskirgan, qaytadan boshlang", show_alert=True)
         await state.clear()
         return
 
     await state.clear()
     await callback.answer()
 
-    theme = THEMES[tpl_key]
     lang_key = data["lang_key"]
     style_key = data.get("style_key", "academic")
     lang_label, lang_instruction, _, _ = LANGUAGES[lang_key]
     style_label, style_instruction = STYLES[style_key]
     author_name = callback.from_user.full_name or ""
 
-    header_line = f"🎨 <b>{theme.label}</b> | 🌐 {lang_label} | ✍️ {style_label}"
+    initial_theme_label = "🤖 AI Avto-dizayn" if is_auto_color else THEMES[tpl_key].label
+    header_line = f"🎨 <b>{initial_theme_label}</b> | 🌐 {lang_label} | ✍️ {style_label}"
     status_msg = await callback.message.edit_text(
-        f"{header_line}\n\n⏳ <b>1/3 — Gemini AI matn va slayd rejasini tuzmoqda...</b>",
+        f"{header_line}\n\n⏳ <b>1/3 — Gemini AI matn va dizayn rejasini tuzmoqda...</b>",
         parse_mode=ParseMode.HTML,
     )
 
@@ -1963,7 +2185,11 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
                 lang_instruction=lang_instruction,
                 style_instruction=style_instruction,
                 is_document=data["is_document"],
+                auto_color=is_auto_color,
             )
+
+            theme = build_theme_from_ai(pres_data.color_theme) if is_auto_color else THEMES[tpl_key]
+            header_line = f"🎨 <b>{html.escape(theme.label)}</b> | 🌐 {lang_label} | ✍️ {style_label}"
 
             await status_msg.edit_text(
                 f"{header_line}\n\n🖼 <b>2/3 — Slaydlar uchun mos rasmlar qidirilmoqda...</b>",
@@ -1979,7 +2205,7 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
                 build_pptx_with_template,
                 pres_data,
                 images,
-                tpl_key,
+                theme,
                 lang_key,
                 style_label,
                 author_name,
@@ -1991,7 +2217,7 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
                 tmpdir,
                 pres_data,
                 images,
-                tpl_key,
+                theme,
                 lang_key,
                 style_label,
                 author_name,
@@ -2006,16 +2232,16 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
             found_imgs = sum(1 for img in images if img is not None)
             total_slides_built = len(pres_data.slides) + 2
             safe_main_title = html.escape(pres_data.main_title)
+            safe_theme_label = html.escape(theme.label)
 
             await callback.message.answer_document(
                 document=FSInputFile(pptx_file, filename=f"{safe_name}.pptx"),
                 caption=(
                     f"🎉 <b>Prezentatsiya tayyor!</b>\n\n"
                     f"📌 <b>Sarlavha:</b> {safe_main_title}\n"
+                    f"🎨 <b>Dizayn:</b> {safe_theme_label}\n"
                     f"📑 <b>Slaydlar:</b> {total_slides_built} ta (Muqova + {len(pres_data.slides)} asosiy + Xulosa)\n"
-                    f"🖼 <b>Rasmlar:</b> {found_imgs} ta\n"
-                    f"📝 <b>Ma'ruzachi eslatmalari:</b> qo'shildi\n\n"
-                    f"Yana yaratish uchun yangi mavzu yuboring yoki /start bosing."
+                    f"🖼 <b>Rasmlar:</b> {found_imgs} ta"
                 ),
                 parse_mode=ParseMode.HTML,
             )
@@ -2024,6 +2250,12 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
                 await callback.message.answer_document(
                     document=FSInputFile(pdf_file, filename=f"{safe_name}.pdf"),
                     caption="📱 Telefonda qulay ko'rish uchun PDF nusxasi",
+                    reply_markup=get_new_pres_inline_keyboard(),
+                )
+            else:
+                await callback.message.answer(
+                    "Yangi prezentatsiya yaratish uchun tugmani bosing:",
+                    reply_markup=get_new_pres_inline_keyboard(),
                 )
 
             await increment_usage(user_id)
@@ -2037,15 +2269,15 @@ async def process_template(callback: CallbackQuery, state: FSMContext):
         if getattr(e, "code", None) == 503:
             await status_msg.edit_text(
                 "⏳ Sun'iy intellekt serverlarida hozir yuklama yuqori.\n"
-                "Iltimos, 10–15 soniyadan so'ng qayta urinib ko'ring: /start"
+                "Iltimos, 10–15 soniyadan so'ng qayta urinib ko'ring."
             )
         else:
-            await status_msg.edit_text("⚠️ AI serverida vaqtinchalik xatolik yuz berdi. Qayta urinib ko'ring: /start")
+            await status_msg.edit_text("⚠️ AI serverida vaqtinchalik xatolik yuz berdi. Qayta urinib ko'ring.")
     except Exception as e:
         logger.exception("Prezentatsiya yaratishda xatolik: %s", e)
         await status_msg.edit_text(
             "❌ Prezentatsiya yaratishda texnik xatolik yuz berdi.\n"
-            "Iltimos, birozdan so'ng qayta urinib ko'ring: /start"
+            "Iltimos, birozdan so'ng qayta urinib ko'ring."
         )
     finally:
         ACTIVE_GENERATIONS.discard(user_id)
@@ -2180,7 +2412,8 @@ async def start_broadcast(callback: CallbackQuery, state: FSMContext):
         return
     await callback.answer()
     await callback.message.answer(
-        "📢 Barcha foydalanuvchilarga yuboriladigan xabarni yozing (bekor qilish uchun /cancel):"
+        "📢 Barcha foydalanuvchilarga yuboriladigan xabarni yozing (bekor qilish uchun /cancel):",
+        reply_markup=get_cancel_keyboard(),
     )
     await state.set_state(PresStates.waiting_for_broadcast)
 
@@ -2197,7 +2430,7 @@ async def send_broadcast(message: Message, state: FSMContext):
 
     total = len(rows)
     sent, failed = 0, 0
-    status = await message.answer(f"⏳ Yuborilmoqda (0/{total})...")
+    status = await message.answer(f"⏳ Yuborilmoqda (0/{total})...", reply_markup=get_main_menu_keyboard())
 
     for i, row in enumerate(rows, start=1):
         try:
@@ -2219,7 +2452,7 @@ async def send_broadcast(message: Message, state: FSMContext):
 
 
 # ==============================================================================
-# FALLBACK HANDLERLAR (/start BOSMASDAN HAM MAVZU YOKI FAYL YUBORSA ISHLAYDI)
+# FALLBACK HANDLERLAR (TO'G'RIDAN-TO'G'RI MAVZU YOKI FAYL YUBORILGANDA)
 # ==============================================================================
 @router.message(StateFilter(None), F.document)
 async def fallback_document(message: Message, state: FSMContext, bot: Bot):
@@ -2267,7 +2500,7 @@ async def main() -> None:
     try:
         await bot.set_my_commands(
             [
-                BotCommand(command="start", description="Yangi prezentatsiya yaratish"),
+                BotCommand(command="start", description="Bosh menyu"),
                 BotCommand(command="profile", description="Profil va haftalik limit"),
                 BotCommand(command="pro", description="PRO obuna haqida"),
                 BotCommand(command="help", description="Foydalanish yo'riqnomasi"),
